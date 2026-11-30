@@ -1,17 +1,20 @@
 // Package web serves a one-button page that lets teammates flash the LED ring. It listens on
 // loopback and is published with Tailscale Funnel (docs/INSTALL.md). Each client gets one ping
 // per cooldown, and at most MaxQueue pings wait their turn. GET /status tells a client where its
-// ping is in the queue, and GET /config tells the page the duration and effects. While the ring is
-// unreachable the queue holds: the head ping is retried until the ring takes it or it gets too old.
+// ping is in the queue, GET /ranking how many pings each nick sent since the app started, and
+// GET /config tells the page the duration and effects. While the ring is unreachable the queue
+// holds: the head ping is retried until the ring takes it or it gets too old.
 package web
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"log"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +31,10 @@ var welcome []byte // asks for the nickname the page needs
 var nickRe = regexp.MustCompile(`^[A-Za-z0-9]{2,16}$`)
 
 const MaxQueue = 10
+
+// The ranking counts at most maxNicks different nicks, so made-up ones can't grow it forever,
+// and shows the rankTop with most pings.
+const maxNicks, rankTop = 200, 10
 
 // While the ring is unreachable, the head ping is retried every retryEvery, and pings older than
 // maxWait are dropped so one doesn't go off hours later. Vars so tests can shorten them.
@@ -63,13 +70,19 @@ type server struct {
 	waiting []entry              // pings waiting, oldest first
 	playing entry                // ping playing now, zero if none
 	offline bool                 // the last attempt to start a ping failed
+	counts  map[string]score     // lowercase nick -> accepted pings since the app started
+}
+
+type score struct {
+	Nick  string `json:"nick"` // as first written
+	Pings int    `json:"pings"`
 }
 
 // New returns the handler. start starts effect fx on the ring, or fails if the ring is
 // unreachable; stop runs o.Duration after a start that worked. Pings run one at a time.
 // New serves the page. start plays fx on the ring for the visitor called nick; stop ends it.
 func New(start func(fx int, nick string) error, stop func(), o Options) http.Handler {
-	s := &server{Options: o, wake: make(chan struct{}, 1), last: map[string]time.Time{}}
+	s := &server{Options: o, wake: make(chan struct{}, 1), last: map[string]time.Time{}, counts: map[string]score{}}
 	go s.work(start, stop)
 	mux := http.NewServeMux()
 	serve := func(b []byte) http.HandlerFunc {
@@ -82,6 +95,7 @@ func New(start func(fx int, nick string) error, stop func(), o Options) http.Han
 	mux.HandleFunc("GET /welcome", serve(welcome))
 	mux.HandleFunc("POST /ping", s.ping)
 	mux.HandleFunc("GET /status", s.status)
+	mux.HandleFunc("GET /ranking", s.ranking)
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(struct {
@@ -198,6 +212,7 @@ func (s *server) ping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.last[who] = now
+	s.count(nick)
 	send(w, http.StatusAccepted, reply{Position: len(s.waiting), Retry: secs(s.Cooldown), RingOffline: s.offline})
 }
 
@@ -230,6 +245,36 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(st)
+}
+
+// count adds one ping to nick, ignoring case. Call with s.mu held.
+func (s *server) count(nick string) {
+	key := strings.ToLower(nick)
+	c, ok := s.counts[key]
+	if !ok {
+		if len(s.counts) >= maxNicks {
+			return
+		}
+		c.Nick = nick
+	}
+	c.Pings++
+	s.counts[key] = c
+}
+
+// ranking lists the nicks with most pings first, ties in alphabetical order.
+func (s *server) ranking(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	list := make([]score, 0, len(s.counts))
+	for _, c := range s.counts {
+		list = append(list, c)
+	}
+	s.mu.Unlock()
+	slices.SortFunc(list, func(a, b score) int {
+		return cmp.Or(cmp.Compare(b.Pings, a.Pings), cmp.Compare(strings.ToLower(a.Nick), strings.ToLower(b.Nick)))
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(list[:min(len(list), rankTop)])
 }
 
 func send(w http.ResponseWriter, code int, r reply) {

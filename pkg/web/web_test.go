@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,6 +100,58 @@ func getQueue(t *testing.T, h http.Handler, remote string) status {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func getRanking(t *testing.T, h http.Handler) []score {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/ranking", nil))
+	var list []score
+	if err := json.NewDecoder(w.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+func TestRanking(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	h := New(started, func() { <-block }, Options{Cooldown: time.Hour, Duration: time.Millisecond})
+
+	if got := getRanking(t, h); got == nil || len(got) != 0 {
+		t.Fatalf("before any ping: %#v, want an empty list", got)
+	}
+	for i, nick := range []string{"zoe", "Sofia", "ana", "sofia"} {
+		if c := postRaw(h, "/ping?nick="+nick, fmt.Sprintf("203.0.113.%d:1", i), ""); c != http.StatusAccepted {
+			t.Fatalf("%s: %d", nick, c)
+		}
+	}
+	postRaw(h, "/ping?nick=ana", "203.0.113.0:1", "") // cooldown: rejected
+	postRaw(h, "/ping?nick=a", "203.0.113.50:1", "")  // bad nick: rejected
+
+	want := []score{{"Sofia", 2}, {"ana", 1}, {"zoe", 1}}
+	if got := getRanking(t, h); !slices.Equal(got, want) {
+		t.Fatalf("ranking %v, want %v", got, want)
+	}
+}
+
+func TestRankingLimits(t *testing.T) {
+	s := &server{counts: map[string]score{}}
+	for i := range maxNicks + 5 {
+		s.count(fmt.Sprintf("nick%d", i))
+	}
+	s.count("NICK0") // a known nick still counts when full
+	if len(s.counts) != maxNicks || s.counts["nick0"].Pings != 2 {
+		t.Fatalf("%d nicks, nick0 %v", len(s.counts), s.counts["nick0"])
+	}
+	w := httptest.NewRecorder()
+	s.ranking(w, httptest.NewRequest("GET", "/ranking", nil))
+	var list []score
+	if err := json.NewDecoder(w.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != rankTop || list[0] != (score{"nick0", 2}) {
+		t.Fatalf("ranking %v", list)
+	}
 }
 
 func TestStatus(t *testing.T) {

@@ -42,7 +42,7 @@ No entran en el timeline de la llamada. Los usa la página de ping para compañe
 
 ### Diagnóstico: ¿se reinició la placa?
 
-Al arrancar, la placa escribe por serial `teams_led ready, last reset: <motivo>`. Con WiFi, abre `http://<ip>/` en el navegador: responde `teams_led up <segundos> s, last reset: <motivo>`. Si los segundos son pocos y estabas en una llamada, la placa se reinició.
+Al arrancar, la placa escribe por serial `teams_led ready, last reset: <motivo>`. Con WiFi, abre `http://<ip>/` en el navegador: responde `teams_led up <segundos> s, RSSI <señal> dBm, last reset: <motivo>`. Si los segundos son pocos y estabas en una llamada, la placa se reinició. El RSSI es la señal WiFi: por encima de -67 dBm es buena; por debajo de -75 dBm, esperable que falle.
 
 | Motivo | Qué suele significar |
 |---|---|

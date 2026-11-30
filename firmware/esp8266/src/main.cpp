@@ -251,6 +251,7 @@ void setup() {
 
 #if __has_include("secrets.h")
   WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);  // the default modem sleep delays and drops incoming requests
 #ifdef WIFI_IP  // static IP, so the PC app's URL never changes; otherwise DHCP
   IPAddress ip, gateway, subnet;
   ip.fromString(WIFI_IP);
@@ -264,9 +265,10 @@ void setup() {
     bool ok = handleCommand(server.arg("plain"));
     server.send(ok ? 200 : 400, "text/plain", ok ? "OK\n" : "expected CALL_ON, CALL_OFF or FX <n>\n");
   });
-  server.on("/", HTTP_GET, [] {  // health check: open http://<ip>/ to see uptime and why the board last restarted
+  server.on("/", HTTP_GET, [] {  // health check: open http://<ip>/ to see uptime, WiFi signal and why the board last restarted
     lastRequestAt = millis();
-    server.send(200, "text/plain", "teams_led up " + String(millis() / 1000) + " s, last reset: " + ESP.getResetReason() + "\n");
+    server.send(200, "text/plain", "teams_led up " + String(millis() / 1000) + " s, RSSI " + String(WiFi.RSSI()) +
+                " dBm, last reset: " + ESP.getResetReason() + "\n");
   });
   server.begin();
 #endif
